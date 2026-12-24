@@ -2,6 +2,8 @@
 
 MiniMax H3 nodes and workflows for video extension, music videos, motion transfer, and custom keyframes.
 
+This Creator Spike fork adds final **ProRes MOV** export with 16-bit RGB input. On the final AV/Music streamer, select **output_format → prores-mov** and **prores_profile → 4444**. Existing workflows retain H.264 defaults. See [Final video export](docs/FINAL_VIDEO_EXPORT.md) for profiles and installation.
+
 **Update 9 — 2026-09-05:** fixes streamed-output memory retention and spatial masks, tightens AV Bridge timing, adds dated output folders, and checks H3 audio/mask compatibility lazily. See [MODIFICATIONS.md](MODIFICATIONS.md) for the complete dated update history and technical release details.
 
 ## Choose a workflow
@@ -27,7 +29,7 @@ V2V fractional strength is quantized, not infinitely continuous. The compatibili
 
 ```bash
 cd /path/to/ComfyUI/custom_nodes
-git clone https://github.com/seitanism/ComfyUI-H3-Motion-Context-MultiRef.git
+git clone https://github.com/socasanta/ComfyUI-H3-Motion-Context-MultiRef.git
 ```
 
 Restart ComfyUI and refresh the browser. When testing the Update 9 ZIP, replace the existing pack directory rather than installing a second copy alongside it.
@@ -48,6 +50,6 @@ Final AV/Music output prefixes support subfolders, including `%date:yyyy-MM-dd%/
 
 ## Credits and license
 
-Modified fork of [NikoDemon80/ComfyUI-H3-Motion-Context](https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context). Update 7's arbitrary inserts, masked keyframes, and AV mask utilities were contributed by **Reithan** in [PR #3](https://github.com/seitanism/ComfyUI-H3-Motion-Context-MultiRef/pull/3). Update 9's velocity compatibility follows **poorpaper's ComfyUI PR #15988**. See the changelog for attribution.
+Fork of [seitanism/ComfyUI-H3-Motion-Context-MultiRef](https://github.com/seitanism/ComfyUI-H3-Motion-Context-MultiRef), itself a modified fork of [NikoDemon80/ComfyUI-H3-Motion-Context](https://github.com/NikoDemon80/ComfyUI-H3-Motion-Context). Update 7's arbitrary inserts, masked keyframes, and AV mask utilities were contributed by **Reithan** in [PR #3](https://github.com/seitanism/ComfyUI-H3-Motion-Context-MultiRef/pull/3). Update 9's velocity compatibility follows **poorpaper's ComfyUI PR #15988**. See the changelog for attribution.
 
 GPL-3.0. See [LICENSE](LICENSE).

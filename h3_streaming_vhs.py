@@ -14,7 +14,7 @@ from __future__ import annotations
 import inspect
 import re
 from datetime import datetime
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import logging
 
 import torch
@@ -52,6 +52,10 @@ def sample_boundary_from_frames(*a, **k):
     return module.sample_boundary_from_frames(*a, **k)
 
 _LOG = logging.getLogger("h3_motion_context.streaming_vhs")
+
+_OUTPUT_FORMATS = ["h264-mp4", "prores-mov"]
+_PRORES_PROFILES = ["lt", "standard", "hq", "4444", "4444xq"]
+_PRORES_FORMAT = "video/H3-ProRes-16bit.json"
 
 
 def _rgb_gib(frames, height, width):
@@ -444,6 +448,63 @@ def _vhs_h264_inputs(filename_default, trim_default):
     }
 
 
+def _vhs_export_inputs():
+    # Append optional widgets after every legacy widget/socket. Old UI graphs
+    # keep their positional widget values; old API prompts can omit these.
+    return {
+        "output_format": (
+            _OUTPUT_FORMATS,
+            {
+                "default": "h264-mp4",
+                "tooltip": (
+                    "Final file encoding only. ProRes MOV uses 16-bit RGB input. "
+                    "With h264-mp4, the legacy "
+                    "pix_fmt=lossless_ffv1 choice still selects FFV1."
+                ),
+            },
+        ),
+        "prores_profile": (
+            _PRORES_PROFILES,
+            {
+                "default": "4444",
+                "tooltip": (
+                    "Used only for prores-mov. 4444/4444xq encode 10-bit 4:4:4; "
+                    "lt/standard/hq encode 10-bit 4:2:2. CRF and pix_fmt are "
+                    "ignored for ProRes."
+                ),
+            },
+        ),
+    }
+
+
+def _register_vhs_export_formats():
+    """Register bundled presets without modifying VHS or depending on load order."""
+    import folder_paths
+
+    key = "VHS_video_formats"
+    paths, extensions = folder_paths.folder_names_and_paths.get(key, ([], set()))
+    # VHS can initialize this key with an empty tuple. ComfyUI's registration
+    # helper appends to a list, so normalize without discarding other presets.
+    folder_paths.folder_names_and_paths[key] = (list(paths), set(extensions) | {".json"})
+    folder_paths.add_model_folder_path(
+        key, str(Path(__file__).resolve().parent / "video_formats")
+    )
+
+
+def _vhs_encoding_options(output_format, prores_profile, pix_fmt, crf):
+    if output_format not in _OUTPUT_FORMATS:
+        raise ValueError(f"h3_streaming_vhs: unknown output_format {output_format!r}")
+    if output_format == "prores-mov":
+        if prores_profile not in _PRORES_PROFILES:
+            raise ValueError(f"h3_streaming_vhs: unknown prores_profile {prores_profile!r}")
+        _register_vhs_export_formats()
+        return _PRORES_FORMAT, {"profile": prores_profile}
+    if str(pix_fmt) == "lossless_ffv1":
+        # Preserve the existing opt-in FFV1 path and its encoding arguments.
+        return "video/ffv1-mkv", {"pix_fmt": "rgb48le", "crf": int(crf)}
+    return "video/h264-mp4", {"pix_fmt": str(pix_fmt), "crf": int(crf)}
+
+
 def _expand_output_prefix(prefix, now=None):
     """Resolve Comfy-style date folders for UI and API callers (server local time)."""
     now = now or datetime.now()
@@ -477,7 +538,10 @@ def _run_vhs_h264(
     prompt,
     extra_pnginfo,
     unique_id,
+    output_format="h264-mp4",
+    prores_profile="4444",
 ):
+    """Stream into VHS; retain the helper name/signature for older callers."""
     vhs_cls = _resolve_vhs_video_combine()
     vhs = vhs_cls()
 
@@ -486,38 +550,31 @@ def _run_vhs_h264(
     # advances its numeric counter for repeated runs using the same prefix.
     # Keeping that responsibility here would risk reintroducing the historical
     # bug where each run overwrote the previous final video.
-    # Keep the existing H.264 path as the default. ``lossless_ffv1`` is a
-    # sentinel in the existing pix_fmt widget so old workflow widget ordering
-    # and serialized defaults remain unchanged. VHS's built-in FFV1 MKV format
-    # supplies its own codec defaults; rgb48le keeps our 3-channel H3 frames in
-    # 16-bit RGB without introducing an unnecessary alpha plane. FLAC is used
-    # for audio by that format.
-    lossless = str(pix_fmt) == "lossless_ffv1"
-    output_format = "video/ffv1-mkv" if lossless else "video/h264-mp4"
-    output_pix_fmt = "rgb48le" if lossless else str(pix_fmt)
+    vhs_format, encoding_options = _vhs_encoding_options(
+        output_format, prores_profile, pix_fmt, crf
+    )
 
     result = vhs.combine_video(
         frame_rate=24,
         loop_count=0,
         images=frames,
         filename_prefix=_expand_output_prefix(filename_prefix),
-        format=output_format,
+        format=vhs_format,
         pingpong=False,
         save_output=bool(save_output),
         prompt=prompt,
         extra_pnginfo=extra_pnginfo,
         audio=audio,
         unique_id=unique_id,
-        pix_fmt=output_pix_fmt,
-        crf=int(crf),
         save_metadata=bool(save_metadata),
         trim_to_audio=bool(trim_to_audio),
+        **encoding_options,
     )
 
     # VHS's own browser-side preview is only installed for nodes whose class
     # name is literally VHS_VideoCombine.  These H3 streaming nodes call VHS
     # internally, so preserve the normal VHS ``gifs`` UI payload and also expose
-    # the same saved MP4 through ComfyUI's native PreviewVideo representation
+    # the same saved file through ComfyUI's native PreviewVideo representation
     # (``images`` + ``animated``).  This restores a visible final video preview
     # without materializing the final RGB movie as an IMAGE tensor.
     if isinstance(result, dict):
@@ -608,6 +665,7 @@ class MiniMaxH3StreamLiveExtensionAVToVHS:
         # compatible with dynamically added sockets.
         for i in range(1, cls.MAX_EXTENSIONS + 1):
             optional[f"extension_{i}"] = ("LATENT", {"lazy": True})
+        optional.update(_vhs_export_inputs())
         return {
             "required": required,
             "optional": optional,
@@ -712,6 +770,8 @@ class MiniMaxH3StreamLiveExtensionAVToVHS:
         prompt=None,
         extra_pnginfo=None,
         unique_id=None,
+        output_format="h264-mp4",
+        prores_profile="4444",
         **kwargs,
     ):
         limit = self._extension_limit(input_count, active_extensions)
@@ -852,6 +912,8 @@ class MiniMaxH3StreamLiveExtensionAVToVHS:
             prompt,
             extra_pnginfo,
             unique_id,
+            output_format=output_format,
+            prores_profile=prores_profile,
         )
 
 
@@ -1033,6 +1095,7 @@ class MiniMaxH3StreamLiveMusicVideoToVHS:
         }
         for i in range(1, cls.MAX_CLIPS + 1):
             optional[f"clip_{i}"] = ("LATENT", {"lazy": True})
+        optional.update(_vhs_export_inputs())
         return {
             "required": required,
             "optional": optional,
@@ -1145,6 +1208,8 @@ class MiniMaxH3StreamLiveMusicVideoToVHS:
         prompt=None,
         extra_pnginfo=None,
         unique_id=None,
+        output_format="h264-mp4",
+        prores_profile="4444",
         **kwargs,
     ):
         limit = self._clip_limit(input_count, active_clips)
@@ -1225,4 +1290,6 @@ class MiniMaxH3StreamLiveMusicVideoToVHS:
             prompt,
             extra_pnginfo,
             unique_id,
+            output_format=output_format,
+            prores_profile=prores_profile,
         )
